@@ -18,6 +18,7 @@ def check(root, folder):
         "private boolean autoLaunch(", "private void play(", "private boolean startEdition(", "private void playRequested(", "private boolean launchWhenReady(",
         "@Override protected void onPause(", "@Override protected void onResume(", "@Override protected void onStop(",
         "@Override public void onUserInteraction("))
+    methods += "\n    /* the notice's question is not this check's subject (test_port_options runs the real one) */\n    private boolean gameOffer() { return false; }"
     gates = "\n".join(re.search(r"^    private boolean " + name + r"\(\).*", source, re.M).group()
                       for name in ("idle", "playReady"))
     program = r'''

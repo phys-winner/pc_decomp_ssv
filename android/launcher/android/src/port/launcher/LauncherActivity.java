@@ -250,7 +250,10 @@ public final class LauncherActivity extends Activity {
         if (playRequestedPending) {
             playRequestedPending = false;
             playRequested();
+            return finishAfterLaunch || isFinishing();
         }
+        /* The launcher shows itself: the game's one-time question may come up (PortHooks.openOffer). */
+        if (!finishAfterLaunch && !isFinishing() && gameOffer()) return false;
         return finishAfterLaunch || isFinishing();
     }
 
@@ -419,7 +422,7 @@ public final class LauncherActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if (focused && ui != null) checkRenderer();
         /* The HyperOS tip and the renderer failure offer wait for this window to have the screen to itself. */
-        if (focused && ui != null && (hyperosPending || firstArchive != null) && !finishAfterLaunch) launchWhenReady();
+        if (focused && ui != null && (hyperosPending || firstArchive != null || offerWaits) && !finishAfterLaunch) launchWhenReady();
         else if (focused && ui != null && !finishAfterLaunch && !initializing && !scanningFiles) rendererFailureOffer();
     }
 
@@ -1187,6 +1190,41 @@ public final class LauncherActivity extends Activity {
                 State.put(this, State.CHOICES, "offered." + o.key, "1");
                 play(d);
             }));
+    }
+
+    /** The game's one-time question when the launcher shows itself (PortHooks.openOffer), after every
+     *  other gate; never instead of a start the launcher makes at once. True while a dialog is up. */
+    private boolean offerWaits;
+    private boolean gameOffer() {
+        PortHooks.Offer offer;
+        try { offer = hooks.openOffer(this); }
+        catch (RuntimeException error) { android.util.Log.w("Launcher", "open offer: " + error); return false; }
+        offerWaits = offer != null && (!visible || !hasWindowFocus() || !idle());   /* never over another dialog; onWindowFocusChanged asks again */
+        if (offer == null || offerWaits) return false;
+        showOffer(offer);
+        return true;
+    }
+
+    /** The game's question (PortHooks.optionOffer after a choice, PortHooks.openOffer at the opening):
+     *  accept saves every value of the offer the way a manual change does (applyOption, then the
+     *  choices file, then the refresh); decline and Back change nothing. The seen key is written when
+     *  the dialog comes up, whatever the answer will be. */
+    private void showOffer(PortHooks.Offer offer) {
+        if (offer == null || isFinishing() || isDestroyed()) return;
+        if (offer.seen != null) State.put(this, State.CHOICES, offer.seen, "1");
+        ui.show(ui.dialog().setTitle(offer.title).setMessage(offer.message)
+            .setPositiveButton(offer.accept, (dialog, which) -> {
+                for (java.util.Map.Entry<String, String> entry : offer.values.entrySet()) {
+                    Spec.Option option = Spec.get(this).option(entry.getKey());
+                    try { hooks.applyOption(this, entry.getKey(), entry.getValue()); }
+                    catch (java.io.IOException error) { note(Texts.OPTIONS, error.getMessage(), true); return; }
+                    if (!State.put(this, State.CHOICES, option != null ? Launch.choiceKey(option) : "option." + entry.getKey(), entry.getValue()))
+                        note(Texts.OPTIONS, Texts.t(this, Texts.E_SAVE_OPTION), true);
+                }
+                rescanFiles();
+                refresh(Texts.OPTIONS);
+            })
+            .setNegativeButton(offer.decline, null));
     }
 
     /** Before the system's "Nearby devices" request on Android 17: what the local network is for.
@@ -2596,6 +2634,8 @@ public final class LauncherActivity extends Activity {
                 note(option.rendererSetting ? Texts.RENDERER : Texts.OPTIONS, Texts.t(this, Texts.E_SAVE_OPTION), true);
             rescanFiles();
             refresh(option.rendererSetting ? Texts.RENDERER : Texts.OPTIONS);
+            /* Saved first, as every pick is; then the game may ask its question about the new value. */
+            showOffer(hooks.optionOffer(this, option.key, value));
         };
         CharSequence warning = hooks.optionWarning(this, option.key, value);
         if (warning == null) save.run();

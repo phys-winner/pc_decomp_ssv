@@ -522,6 +522,8 @@ void d3d_present_frame(d3d_device *d)
     }
     d3d_gl_present(d);
     ++d->frame;
+    extern void ss_hangwatch_game_frame(void);
+    ss_hangwatch_game_frame();
     if (outer) {
         d3d_gl_frame_pace();
         port_fps_present();

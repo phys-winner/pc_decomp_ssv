@@ -1216,6 +1216,16 @@ void void_host_lock(void)
     host_lock_traced();
 }
 
+/* For the report of a hang: 0 free, 1 held, 2 held and a thread may sleep on it. */
+int void_host_lock_word(void)
+{
+#if SS_PARALLEL_GUEST_BUILD
+    return (int)__atomic_load_n(&host_word, __ATOMIC_RELAXED);
+#else
+    return -1;
+#endif
+}
+
 /* Contended host-lock acquisitions and their total wait since the last call (all threads). */
 void void_host_lock_report(uint64_t *contended, uint64_t *wait_ns)
 {

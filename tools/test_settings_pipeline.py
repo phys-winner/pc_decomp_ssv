@@ -21,7 +21,7 @@ def run():
     for source in sources:
         if source.parent != generated / 'splitsecond':
             continue
-        folded = guest_address.fold(source.read_bytes(), facts['splitsecond'])
+        folded = guest_address.fold(build.release_stores(source.read_bytes(), native), facts['splitsecond'])
         matches = {}
         patched = settings_hooks(folded, matches=matches)
         counts.update(matches)

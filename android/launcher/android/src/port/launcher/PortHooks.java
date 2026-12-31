@@ -6,6 +6,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** What only the game knows, for the launcher: a class of the game named by port.json's
@@ -29,6 +30,27 @@ public interface PortHooks {
     default String optionTitle(Context context, String key, String value, String title) { return title; }
     /** A warning to confirm before saving a choice; may carry styled text. Null accepts it. */
     default CharSequence optionWarning(Context context, String key, String value) { return null; }
+
+    /** A question the game asks in the launcher: its four texts, the option values that the accept
+     *  button saves (empty: nothing) and the choices key that records the question as shown (null:
+     *  nothing to record). */
+    final class Offer {
+        public final String title, message, accept, decline, seen;
+        public final Map<String, String> values;
+
+        public Offer(String title, String message, String accept, String decline, Map<String, String> values, String seen) {
+            this.title = title; this.message = message; this.accept = accept; this.decline = decline;
+            this.values = values; this.seen = seen;
+        }
+    }
+
+    /** A question after the player has just picked this value of an option (it is saved already);
+     *  null: pick it as before. Accept saves every value of the offer like a manual change. */
+    default Offer optionOffer(Context context, String key, String value) { return null; }
+
+    /** A one-time question when the launcher shows itself (never instead of a start the launcher
+     *  makes at once); null when nothing is due. The hook decides what is due. */
+    default Offer openOffer(Context context) { return null; }
 
     /** Optional editor belonging to a game-specific launcher option. */
     default android.view.View optionEditor(Context context, String key) { return null; }

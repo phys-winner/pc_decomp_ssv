@@ -79,6 +79,24 @@ public final class LauncherHooks implements PortHooks {
             return true;
         } catch (IOException error) { android.util.Log.e("SplitSecond", "Setting not written: " + key, error); return false; }
     }
+    /** The question about level 3 (GraphicsNotice): High instead and, when it is not 100 yet, the
+     *  render scale as well; the answer goes through the same functions as a manual change. once:
+     *  only while the player has not seen it anywhere yet (the launcher's question at its opening). */
+    @Override public PortHooks.Offer optionOffer(Context context, String key, String value) {
+        return "graphics_quality".equals(key) ? qualityOffer(context, value, false) : null;
+    }
+    @Override public PortHooks.Offer openOffer(Context context) {
+        return qualityOffer(context, PortOptions.value(context, "graphics_quality"), true);
+    }
+    private static PortHooks.Offer qualityOffer(Context context, String quality, boolean once) {
+        if (!GraphicsNotice.due(quality, once ? GameOptions.read(context, GraphicsNotice.SEEN) : null)) return null;
+        Map<String, String> values = GraphicsNotice.offer(quality, PortOptions.value(context, "render_scale"));
+        if (values == null) return null;
+        /* The launcher's language, as one of GraphicsNotice's codes (GameOptions.text picks by it). */
+        String language = GameOptions.text(context, "en", "ru", "de", "pl", "fr", "it", "es");
+        return new PortHooks.Offer(GraphicsNotice.title(language), GraphicsNotice.message(language, values.containsKey("render_scale")),
+            GraphicsNotice.accept(language), GraphicsNotice.decline(language), values, GraphicsNotice.SEEN);
+    }
     @Override public File textureCacheRoot(Context context, String distribution, File game) {
         String identity;
         try { identity = game.getCanonicalPath(); } catch (IOException error) { identity = game.getAbsolutePath(); }

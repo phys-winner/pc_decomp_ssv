@@ -77,7 +77,7 @@ HOST_SOURCES = [
     "cdr_renderer.c", "cdr_renderer_failure.c", "cdr_vk_loader.c", "cdr_vk.c",
     "cdr_shaderlib.c", "cdr_effect.c", "cdr_gamma.c", "cdr_shader_patch.c", "d3d9_format.c", "d3d9_ff.c", "d3dx9.c", "d3dx_math.c", "misc.c",
     "rawinput.c", "xinput.c", "display.c", "winstrings.c", "gdi.c", "android_main.c", "android_assets.c",
-    "adpf.c",
+    "adpf.c", "ss_hangwatch.c",
 ]
 
 
@@ -155,6 +155,27 @@ def skip_dead_debug_prints(text):
     return text
 
 
+# The guest takes these spin locks with InterlockedCompareExchange and frees them with a plain mov. x86 keeps the stores
+# before it in order; Armv8 may show another core the free lock first and the data written under it later.
+# Address of the mov: (register, value of a free lock). The bodies hold copies of each other's tails, so one mov is in many places.
+RELEASE_STORES = {0x008FE249: (b"ecx", 0), 0x0053C3B5: (b"ebx", 1), 0x00540415: (b"eax", 1),
+                  0x0054051D: (b"eax", 1), 0x005405F4: (b"esi", 1), 0x005406CD: (b"esi", 1)}
+
+
+def release_stores(text, applied):
+    """The stores that free a guest lock, with release order; the addresses that were found are added to `applied`."""
+    for address, (register, value) in RELEASE_STORES.items():
+        mark = b" /* 0x%08X: mov " % address
+        if mark not in text:
+            continue
+        plain = b"MEM32(%s) = %d;" % (register, value) + mark
+        if text.count(mark) != text.count(plain):
+            raise ValueError(f"release_stores: unknown form of the store at {address:08X}")
+        text = text.replace(plain, b"__atomic_store_n((uint32_t *)&MEM32(%s), %du, __ATOMIC_RELEASE);" % (register, value) + mark)
+        applied.add(("release", address))
+    return text
+
+
 # Hot lifted functions with a hand-written equivalent (android/host/ss_native_cull.c, _sort.c, _lzss.c, _sampler.c, _mopp.c,
 # _mesh.c, _spline.c, _input.c).
 # The lifted body stays as <name>_lifted; userdata option native-kernels=0 (SS_NATIVE_KERNELS) selects it.
@@ -200,7 +221,7 @@ NATIVE_KERNELS = {
     0x004453A0: "ss_modes_start", 0x00445490: "ss_modes_tick", 0x007CBCE0: "ss_modes_hud",
     0x0078D880: "ss_modes_select", 0x00A15DF0: "ss_modes_text",
     0x008025E0: "ss_modes_results", 0x00824850: "ss_modes_drift",
-    0x004EE4B0: "ss_modes_target",
+    0x004EE4B0: "ss_modes_target", 0x004DD2E0: "ss_modes_label",
     0x0042A960: "ss_modes_air_reset", 0x0044BBB0: "ss_modes_air_rank",
     0x0042ABD0: "ss_modes_air_score",
     0x004EE380: "ss_modes_air_leader", 0x00442D10: "ss_modes_air_end",
@@ -259,6 +280,7 @@ def check_native_applied(applied):
     """An entry whose function is not in the game module would be lost without a word: correct, but the slow lifted code."""
     lost = [f"NATIVE_KERNELS sub_{address:08X} ({entry})" for address, entry in NATIVE_KERNELS.items() if address not in applied]
     lost += [f"NATIVE_BLOCKS sub_{key[0]:08X} at L_{key[1]:08X} ({entry[0]})" for key, entry in NATIVE_BLOCKS.items() if key not in applied]
+    lost += [f"RELEASE_STORES {address:08X}" for address in RELEASE_STORES if ("release", address) not in applied]
     if lost:
         raise ValueError("native code never applied, no such function in generated/splitsecond: " + ", ".join(lost))
 
@@ -809,6 +831,8 @@ def main():
             transformed = text if args.no_fast_rep_movs else fast_rep_movs(text)
             if source.parent == generated / "splitsecond" and not args.keep_dead_debug_prints:
                 transformed = skip_dead_debug_prints(transformed)
+            if source.parent == generated / "splitsecond":
+                transformed = release_stores(transformed, native)
             if source.parent == generated / "binkw32":
                 transformed = atomic_lock_ops(transformed)
             if source.parent == generated / "splitsecond":

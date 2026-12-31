@@ -78,6 +78,7 @@ struct void_thread {
     int profile;                     /* machine_profile(): 0 not read yet, 1 off, 2 on */
     int enter_host_locked;
     uint32_t blocked_depth;          /* host lock depth given up by the blocking call in progress */
+    uint32_t blocked_cs;             /* critical section it sleeps on, for the report of a hang */
     pthread_cond_t wait_cond;        /* zeroed by calloc, which is bionic's PTHREAD_COND_INITIALIZER */
 };
 
@@ -2109,10 +2110,13 @@ static void cs_enter_parallel(uint32_t cs)
     pthread_mutex_lock(&cs_lock);
     __atomic_add_fetch(&cs_waiters, 1, __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* Armv8 may read the owner before the count above is visible: a lost wake-up */
+    void_thread *self = void_thread_self();
+    self->blocked_cs = cs;
     while (!cs_try(cs, tid)) {
         uint64_t seen = cs_generation;
         while (cs_generation == seen) pthread_cond_wait(&cs_cond, &cs_lock);
     }
+    self->blocked_cs = 0;
     __atomic_sub_fetch(&cs_waiters, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&cs_lock);
     void_blocking_end();
@@ -2273,6 +2277,101 @@ WINAPI_EXPORT(K32, InterlockedCompareExchange, 3)
 
 /* Events, mutexes, semaphores. Names are accepted and ignored except for
  * the single-instance mutex the launcher creates, which is process-local. */
+/* For the watch over a picture that stopped (ss_hangwatch.c). It never blocks on a lock: a hung thread may hold it. */
+static int hang_lock(pthread_mutex_t *mutex)
+{
+    for (int i = 0; i < 100; ++i) {
+        if (!pthread_mutex_trylock(mutex)) return 1;
+        struct timespec nap = { 0, 1000000 };
+        nanosleep(&nap, NULL);
+    }
+    return 0;
+}
+
+void void_hang_threads(void)
+{
+    int registry = hang_lock(&threads_lock), waits = hang_lock(&wait_lock);
+    if (!registry || !waits) void_log("[hang] busy:%s%s", registry ? "" : " thread list", waits ? "" : " wait lock");
+    if (registry) {
+        for (void_thread *t = all_threads; t; t = t->next_thread) {
+            if (t->exited) continue;
+            int tid = 0;
+#if SS_PARALLEL_GUEST_BUILD
+            tid = (int)t->tt_tid;
+#endif
+            char text[700];
+            int n = snprintf(text, sizeof text, "[hang] guest %u tid %d start %08X%s%s", t->id, tid, t->start,
+                             t->owned ? " runs" : "", t->suspended ? " suspended" : "");
+#if SS_PARALLEL_GUEST_BUILD
+            /* Holds the host lock, or waits for it: its stack in the report tells which. */
+            const char *site = t->host_state.site;
+            if (t->host_state.depth)
+                n += snprintf(text + n, sizeof text - (size_t)n, " host lock %u %s", t->host_state.depth, site ? site : "");
+#endif
+            uint32_t cs = __atomic_load_n(&t->blocked_cs, __ATOMIC_RELAXED);
+            if (cs) n += snprintf(text + n, sizeof text - (size_t)n, " critical section %08X owner %u", cs, MEM32(cs + 12));
+            for (object_waiter *w = waits ? object_waiters : NULL; w; w = w->next) {
+                if (w->cond != &t->wait_cond) continue;
+                for (int i = 0; i < w->count && i < 6 && n < (int)sizeof text - 100; ++i) {
+                    void_object *o = w->objects[i];
+                    n += snprintf(text + n, sizeof text - (size_t)n, " waits %p kind %d manual %d signaled %d count %d owner %u",
+                                  (void *)o, o->kind, o->manual_reset, o->signaled, o->count, o->owner);
+                }
+            }
+            void_log("%s", text);
+        }
+        pthread_mutex_unlock(&threads_lock);
+    }
+    if (waits) {
+        int all = 0;
+        for (object_waiter *w = object_waiters; w; w = w->next) ++all;
+        pthread_mutex_unlock(&wait_lock);
+        void_log("[hang] waiters %d, critical section waiters %u", all, __atomic_load_n(&cs_waiters, __ATOMIC_RELAXED));
+    }
+    extern int void_host_lock_word(void);
+    void_log("[hang] host lock word %d", void_host_lock_word());
+}
+
+/* Every wait looks at its condition again after a wake-up, so waking all of them changes nothing but a wake-up that was lost. */
+void void_hang_wake(void)
+{
+    if (hang_lock(&wait_lock)) {
+        for (object_waiter *w = object_waiters; w; w = w->next) pthread_cond_broadcast(w->cond);
+        pthread_cond_broadcast(&wait_cond);
+        pthread_mutex_unlock(&wait_lock);
+    }
+    if (hang_lock(&cs_lock)) {
+        ++cs_generation;
+        pthread_cond_broadcast(&cs_cond);
+        pthread_mutex_unlock(&cs_lock);
+    }
+}
+
+/* Switch "hang-test": the calling thread sleeps on an event that is set without a wake-up, which is what a lost one looks
+ * like. Only void_hang_wake() can end this sleep. */
+static void *hang_test_set(void *object)
+{
+    struct timespec nap = { 1, 0 };
+    nanosleep(&nap, NULL);
+    pthread_mutex_lock(&wait_lock);
+    ((void_object *)object)->signaled = 1;
+    pthread_mutex_unlock(&wait_lock);
+    return NULL;
+}
+
+void void_hang_test(void)
+{
+    void_object *o = void_object_new(VOID_OBJ_EVENT, 0);
+    uint32_t handle = void_handle_new(o);
+    pthread_t setter;
+    if (pthread_create(&setter, NULL, hang_test_set, o)) return;
+    pthread_detach(setter);
+    void_log("[hang] test: a wait whose wake-up is lost");
+    uint64_t begin = now_ns();
+    void_wait(1, &handle, 0, INFINITE_);
+    void_log("[hang] test: over after %.1f s", (double)(now_ns() - begin) / 1e9);
+}
+
 uint32_t void_event_create(int manual, int initial)
 {
     void_object *o = void_object_new(VOID_OBJ_EVENT, 0);

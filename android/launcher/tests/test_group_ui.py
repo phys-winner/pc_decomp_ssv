@@ -31,6 +31,7 @@ def check(root, folder):
         "private static final class FileStatus", "private File downloadsFolder(", "private void pickArchive(", "private void addGameDataActions(",
         "static boolean absentOptional(", "private void refreshFiles(", "private String missingSummary(", "private boolean allFixed("))
     methods += "\n" + re.search(r"    private boolean playReady\(\) [^\n]+", source).group()
+    methods += "\n    /* the notice's question is not this check's subject (test_port_options runs the real one) */\n    private boolean gameOffer() { return false; }"
     program = r'''
 import java.util.*;
 import java.io.File;

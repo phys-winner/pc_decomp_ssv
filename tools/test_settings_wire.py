@@ -60,10 +60,10 @@ def setup_callers():
     )], globals())
     statements([n for n in BUILD.body if (
         isinstance(n, ast.FunctionDef) and n.name in {
-            'fast_rep_movs', 'skip_dead_debug_prints', 'native_kernels', 'x87_reads_state',
+            'fast_rep_movs', 'skip_dead_debug_prints', 'release_stores', 'native_kernels', 'x87_reads_state',
             'x87_part', 'verify_x87_part'}
         or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]).startswith(
-            ('X87_', 'GAME_BODY_RE', 'NATIVE_', 'REP_MOVS', 'DEAD_DEBUG_PRINTS'))
+            ('X87_', 'GAME_BODY_RE', 'NATIVE_', 'REP_MOVS', 'DEAD_DEBUG_PRINTS', 'RELEASE_STORES'))
         or isinstance(n, ast.ImportFrom) and n.module == 'generated_roster'
     )], globals())
 

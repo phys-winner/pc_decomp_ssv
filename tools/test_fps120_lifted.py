@@ -11,6 +11,10 @@ from test_fps_regressions import ROOT, CLANG, generated_body
 def guest(address, unit, damaged=False):
     source = generated_body(unit, address)
     if damaged:
+        # A fresh lift already contains the hooks: take them out again for the 'patch missing' variant.
+        source = ''.join(line for line in source.splitlines(True) if 'if (ss_fps_rewind_scale() != 1.0f)' not in line)
+        source = source.replace('ss_fps_retention(sse_f32(MEM32(0xBA1C68)))', 'sse_f32(MEM32(0xBA1C68))')
+        assert 'ss_fps_' not in source, address
         return source
     header = '#include "functions.h"\r\n'
     out = fps_hooks((header + source.replace('\n', '\r\n')).encode())
@@ -105,8 +109,9 @@ def run():
     from _ctypes import FreeLibrary
     check_arm_prototypes()
     with tempfile.TemporaryDirectory(prefix='fps120-lifted-',dir=ROOT/'build') as temp:
-        lib=build(Path(temp));bad=build(Path(temp),True)
+        libs=[]
         try:
+            lib=build(Path(temp));libs.append(lib);bad=build(Path(temp),True);libs.append(bad)
             for epoch,hz in ((0,60),(1,120)):
                 for ticks in (1,30,31,60,120,315,355):
                     assert abs(lib.moving(epoch,ticks)-ticks/hz)<1e-5
@@ -123,7 +128,8 @@ def run():
             for on,invalid in ((0,0),(1,1)):
                 assert abs(lib.damping(on,invalid)-.36)<1e-6 and abs(lib.damping_restored()-.36)<1e-6
                 assert abs(lib.tilt(on,invalid)-.81)<1e-6 and abs(lib.restored()-.81)<1e-6
-        finally: FreeLibrary(lib._handle);FreeLibrary(bad._handle)
+        finally:
+            for dll in libs: FreeLibrary(dll._handle)
     print('PASS: four ARM64 prototypes and rejected implicit calls, signed moving rewind steps, boost decay, removed patches rejected, 3 second cap, tilt/vertical retention and type guards')
 
 

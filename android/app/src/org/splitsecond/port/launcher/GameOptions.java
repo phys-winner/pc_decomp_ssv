@@ -47,4 +47,12 @@ public final class GameOptions {
     public static String language(Context context) {
         return State.read(context, State.CHOICES).getProperty("option.game_language", "system");
     }
+    /** A choices key beyond the options, shared by the launcher's and the game's process (the
+     *  once-marker of the graphics quality notice); null when it is not set. */
+    public static String read(Context context, String key) {
+        return State.read(context, State.CHOICES).getProperty(key, null);
+    }
+    public static boolean write(Context context, String key, String value) {
+        return State.put(context, State.CHOICES, key, value);
+    }
 }

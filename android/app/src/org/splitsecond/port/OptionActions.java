@@ -93,7 +93,10 @@ final class OptionActions {
             case "parallel_threads": activity.toggleParallelThreads(); break;
             case "fps_limit": activity.changeFpsLimit(direction); break;
             /* GameActivity keeps these two for its next start; the launcher's table has to agree. */
-            case "graphics_quality": activity.changeGraphicsQuality(direction); store(row.key, Integer.toString(activity.graphicsQuality)); break;
+            case "graphics_quality":
+                activity.changeGraphicsQuality(direction); store(row.key, Integer.toString(activity.graphicsQuality));
+                /* Level 3 only doubles the picture: the pages ask whether to go back to High. */
+                if (activity.graphicsQuality == 3) activity.offerQualityNotice(); break;
             case "aspect": activity.changeAspect(direction); store(row.key, LauncherHooks.ASPECTS[activity.aspectMode]); break;
             case "power_cheat": case "game_speed": case "ai_full_power_bar": case "unlock_all_content":
                 store(row.key, row.next(PortOptions.value(activity, row.key), direction));

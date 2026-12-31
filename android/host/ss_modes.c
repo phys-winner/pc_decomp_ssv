@@ -395,12 +395,14 @@ static uint32_t route_hash(uint32_t key, const char *s)
     return key;
 }
 
+static const char *text_at(uint32_t p);
 void ss_modes_start(void (*lifted)(void))
 {
     uint32_t self = g_ecx;
     lifted();
-    if (!ss_modes_enabled()) return;
     const uint32_t setup = 0xd62108;
+    void_log("[modes] start mode=%.40s track=%.40s", text_at(read_ptr(setup + 0x988)), text_at(setup + 0xe0));
+    if (!ss_modes_enabled()) return;
     active = local_setup(setup) && named(MEM32(setup + 0x988), "TimeTrialPlus.params");
     survival = local_setup(setup) && named(MEM32(setup + 0x988), "NemesisRace.params");
     uint32_t audio_car = read_ptr(self + 0x30);
@@ -502,6 +504,26 @@ static uint32_t deadline_frame(void)
     unsigned index = onslaught_active ? 2 : survival ? 1 : 0;
     if (!token[index]) token[index] = void_gstrdup(index == 2 ? "KOA" : index == 1 ? "survivalRace" : "timeTrialPlus");
     return token[index];
+}
+
+static const char *text_at(uint32_t p)
+{
+    return p && void_vm_readable(p, 48) ? (const char *)GPTR(p) : "";
+}
+
+/* 004DD2E0 names the frame of an event's icon: this = a pointer to the event, result = a string object. The log tells
+ * whether an icon that a player calls wrong was chosen wrong or drawn wrong. */
+void ss_modes_label(void (*lifted)(void))
+{
+    static uint32_t last[8];
+    static unsigned next;
+    uint32_t event = read_ptr(g_ecx), kind = read_ptr(event + 0xe4), mode = read_ptr(event);
+    lifted();
+    const char *label = text_at(read_ptr(g_eax));
+    uint32_t key = route_hash(route_hash(kind + 1, text_at(mode)), label);
+    for (unsigned i = 0; i < 8; ++i) if (last[i] == key) return;
+    last[next++ % 8] = key;
+    void_log("[modes] icon type=%u mode=%.40s label=%.40s", kind, text_at(mode), label);
 }
 
 void ss_modes_objective(void)

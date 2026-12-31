@@ -450,6 +450,14 @@ def validate_present(spec):
     return True
 
 
+def game_splits(spec):
+    """The pinned file layout of the game module; the other modules are split by size."""
+    if spec['name'] != 'splitsecond':
+        return None
+    from settings_pipeline import SPLITS
+    return SPLITS
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module", action="append", help="Module name from config/modules.json")
@@ -592,7 +600,8 @@ def main():
             optional_entries=set(), **options)
         report = emit_functions(directory, imports, decoder, functions,
                                 label=spec["file"], header_name="functions.h", chunk_prefix="functions",
-                                x87_locals=None if x87_requested is None else x87_requested.get(spec['name'], set()))
+                                x87_locals=None if x87_requested is None else x87_requested.get(spec['name'], set()),
+                                splits=game_splits(spec))
         x87_seen.update((spec['name'], int(a, 0)) for a in report.get('x87_locals', {}))
         if spec['name'] == 'splitsecond':
             import settings_pipeline

@@ -66,6 +66,9 @@ final class GamePages {
     /** The game writes its menus in capitals. */
     private String big(String text) { return text.toUpperCase(new java.util.Locale(CODES[spoken])); }
     private String say(String[] texts) { return texts[spoken]; }
+    /** The language the pages speak (the game's resolved language) and its code (GraphicsNotice). */
+    String gameLanguage() { return language; }
+    String code() { return CODES[spoken]; }
     private String section(String id) {
         for (String[] s : PortOptions.sections(activity, language)) if (s[0].equals(id)) return s[1];
         return id;

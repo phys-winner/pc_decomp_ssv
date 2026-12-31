@@ -518,8 +518,12 @@ def collect_functions(binary, catalog, extra_entries=(), *, label="Game", max_en
 
 def emit_functions(generated, imports, decoder, functions, *, label="Game",
                    header_name="recomp_funcs.h", chunk_prefix="recomp", additional_entries=(),
-                   x87_locals=None):
-    """Emit explicit source lists; names are full live VAs for cross-module calls."""
+                   x87_locals=None, splits=None):
+    """Emit explicit source lists; names are full live VAs for cross-module calls.
+
+    splits: ordinals of functions that start a new file besides every 100th one. A module whose
+    file layout is pinned passes them, so that a longer body cannot move functions between files.
+    Without them a file ends before 7.5 MB."""
     generated.mkdir(parents=True, exist_ok=True)
     addresses = sorted(functions)
     all_addresses = sorted(set(functions) | set(additional_entries))
@@ -592,8 +596,9 @@ def emit_functions(generated, imports, decoder, functions, *, label="Game",
         # Bound TU bytes as well as function counts; large compiler functions vary greatly.
         preamble, batch = '\n'.join(bodies[:2]), []
         batch_bytes = len(preamble)
-        for body in bodies[2:]:
-            if batch and batch_bytes + len(body.encode('utf-8')) > 7_500_000:
+        for ordinal, body in enumerate(bodies[2:], start):
+            full = (batch_bytes + len(body.encode('utf-8')) > 7_500_000 if splits is None else ordinal in splits)
+            if batch and full:
                 filename = f"{chunk_prefix}_{len(sources):04d}.c"
                 (generated / filename).write_text('\n\n'.join([preamble, *batch]) + '\n')
                 sources.append(filename)

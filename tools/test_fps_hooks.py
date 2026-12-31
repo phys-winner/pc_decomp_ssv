@@ -1,6 +1,7 @@
 """Validate timing hook anchors against this worktree's prepared guest sources."""
 from pathlib import Path
 import json
+import re
 
 from fps_hooks import RINGS, fps_hooks
 from port_settings_hooks import settings_hooks
@@ -29,7 +30,12 @@ def check_prototypes(text, present):
             assert out.index(proto) < out.index(f'void sub_{owner:08X}(void)'.encode())
             cached = out.replace(proto + ending, b'')
             assert name + b'(' in cached
-            assert fps_hooks(cached) == out
+            # A fresh lift may already hold other hooks' declarations above this one, so the restored
+            # declaration can move up; nothing else may change and it must still precede its use.
+            restored = fps_hooks(cached)
+            assert sorted(restored.splitlines(True)) == sorted(out.splitlines(True)), name
+            assert restored.count(proto + ending) == 1 and restored.index(proto) < restored.index(name + b'(', restored.index(proto) + len(proto))
+            assert restored.replace(proto + ending, b'') == cached
             for bad in (cached.replace(b'#include "functions.h"', b''),
                         out.replace(proto, b'extern int ' + name + b'(void);'),
                         out.replace(proto, proto + ending + proto),
@@ -39,6 +45,15 @@ def check_prototypes(text, present):
                 except ValueError:
                     continue
                 raise AssertionError(f'unsafe declaration accepted for {name!r}')
+
+
+def unhooked(text):
+    """The lift without the two hooks below (a fresh lift already contains them)."""
+    text = re.sub(rb'^extern float ss_fps_(?:rewind_scale|retention)\([^\r\n]*\r?\n', b'', text, flags=re.M)
+    text = re.sub(rb'^    if \(ss_fps_rewind_scale\(\) != 1\.0f\)[^\r\n]*\r?\n', b'', text, flags=re.M)
+    text = text.replace(b'ss_fps_retention(sse_f32(MEM32(0xBA1C68)))', b'sse_f32(MEM32(0xBA1C68))')
+    assert b'ss_fps_rewind_scale' not in text and b'ss_fps_retention' not in text
+    return text
 
 
 def run():
@@ -74,7 +89,9 @@ def run():
                 assert identity in out, identity
         if 0x7C7B40 in present:
             assert b'ss_fps_rewind_scale' in out
-            bad = text.replace(b'0x007C7B58:', b'BAD:')
+            bare = unhooked(text)
+            assert sorted(fps_hooks(bare).splitlines()) == sorted(out.splitlines())
+            bad = bare.replace(b'0x007C7B58:', b'BAD:')
             try: fps_hooks(bad)
             except ValueError: pass
             else: raise AssertionError('missing moving rewind anchor accepted')
@@ -83,7 +100,9 @@ def run():
             assert out.count(b'ss_fps_rewind_limit(10)') == 1
         if 0x8D2420 in present:
             assert b'ss_fps_retention(sse_f32(MEM32(0xBA1C68)))' in out
-            bad = text.replace(b'0x008D247C:', b'BAD:')
+            bare = unhooked(text)
+            assert sorted(fps_hooks(bare).splitlines()) == sorted(out.splitlines())
+            bad = bare.replace(b'0x008D247C:', b'BAD:')
             try: fps_hooks(bad)
             except ValueError: pass
             else: raise AssertionError('missing boost retention anchor accepted')

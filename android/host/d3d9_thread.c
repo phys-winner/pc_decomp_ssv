@@ -121,7 +121,7 @@ static void publish(void)
 {
     unpublished = 0;
     if (atomic_load_explicit(&head, memory_order_relaxed) == written) return;
-    atomic_store_explicit(&head, written, memory_order_release);
+    atomic_store(&head, written);   /* sequentially consistent, as is the load before the sleep: one of the two sees the other */
     wake(&render_sleeping, &to_render);
 }
 
@@ -394,6 +394,34 @@ int d3d_gl_card_waits(void (*fn)(void *));
 void d3d_gl_card_settle(void (*fn)(void *));
 static void apply_state(void *args);
 
+/* For the watch over a picture that stopped (ss_hangwatch.c). */
+static _Atomic uintptr_t render_record;   /* the function of the record that runs, or ran last */
+void d3d_rt_hang_report(void)
+{
+    extern int d3d_gl_stage;
+    extern uintptr_t ss_hangwatch_offset(uintptr_t);
+    static const char *const stages[] = { "none", "eglSwapBuffers", "fence of the streaming ring", "change of the window surface" };
+    int stage = __atomic_load_n(&d3d_gl_stage, __ATOMIC_RELAXED);
+    void_log("[hang] present stage: %s", stages[stage & 3]);
+    if (threaded <= 0) { void_log("[hang] ring: no render thread"); return; }
+    void_log("[hang] record +%lx", (unsigned long)ss_hangwatch_offset(atomic_load(&render_record)));
+    void_log("[hang] ring: written %llu published %llu done %llu, presents queued %u, render thread %d %s, game waits %d for %llu (frames %d)",
+             (unsigned long long)written, (unsigned long long)atomic_load(&head), (unsigned long long)atomic_load(&tail),
+             atomic_load(&frames_queued), (int)atomic_load(&render_tid), atomic_load(&render_sleeping) ? "sleeps" : "runs",
+             (int)atomic_load(&game_sleepers), (unsigned long long)atomic_load(&game_wait_until), (int)atomic_load(&game_wait_frames));
+}
+
+/* Moves with every record the render thread finishes. */
+uint64_t d3d_rt_done(void) { return atomic_load_explicit(&tail, memory_order_relaxed); }
+
+void d3d_rt_hang_wake(void)
+{
+    if (threaded <= 0 || pthread_mutex_trylock(&lock)) return;
+    pthread_cond_broadcast(&to_render);
+    pthread_cond_broadcast(&to_game);
+    pthread_mutex_unlock(&lock);
+}
+
 static void *render_main(void *unused)
 {
     (void)unused;
@@ -422,8 +450,11 @@ static void *render_main(void *unused)
                 pthread_mutex_lock(&lock);
                 for (;;) {
                     atomic_store(&render_sleeping, 1);
-                    if (atomic_load_explicit(&head, memory_order_acquire) != at) break;
-                    pthread_cond_wait(&to_render, &lock);
+                    if (atomic_load(&head) != at) break;
+                    struct timespec backstop;   /* a lost wake-up would cost a second, not the race */
+                    clock_gettime(CLOCK_REALTIME, &backstop);
+                    ++backstop.tv_sec;
+                    pthread_cond_timedwait(&to_render, &lock, &backstop);
                 }
                 atomic_store(&render_sleeping, 0);
                 pthread_mutex_unlock(&lock);
@@ -439,6 +470,7 @@ static void *render_main(void *unused)
                 if (d3d_gl_chain_held && r->fn != apply_state && !d3d_gl_chain_waits(r->fn)) d3d_gl_chain_make();
                 if (d3d_gl_card_held && r->fn != apply_state && !d3d_gl_card_waits(r->fn)) d3d_gl_card_settle(r->fn);
                 if (d3d_gl_post_held && r->fn != apply_state && d3d_gl_post_waits(r->fn) != 1) d3d_gl_post_settle(r->fn);
+                atomic_store_explicit(&render_record, (uintptr_t)r->fn, memory_order_relaxed);
                 r->fn((uint8_t *)r + sizeof *r);
                 at += r->size;
             }

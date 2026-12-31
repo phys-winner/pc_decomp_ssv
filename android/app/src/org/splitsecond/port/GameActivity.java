@@ -168,6 +168,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private boolean hardwareInput, profileClick;
     private android.app.AlertDialog nameDialog;
     private android.app.AlertDialog inputDialog;
+    private android.app.AlertDialog qualityDialog;
     private boolean inputPrompted, externalInputAttached;
     private final GamepadInput gamepad = new GamepadInput(0x10000), secondPad = new GamepadInput(0x20000);
     private boolean splitScreen;
@@ -799,6 +800,43 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         field.requestFocus();
     }
 
+    /** The notice for graphics quality 3 (GraphicsNotice): the level only doubles the picture, so High
+     *  and, when it is not 100 yet, the render scale are offered instead. The pages (GamePages) call
+     *  it after the player moved the quality to 3; the seen key is written when the dialog comes up.
+     *  Input reaches the dialog's buttons only (dispatchKeyEvent, dispatchTouchEvent), the game under
+     *  it gets nothing; onPause takes the dialog away, dismiss restores the immersive mode. */
+    void offerQualityNotice() {
+        java.util.Map<String, String> values = GraphicsNotice.offer(Integer.toString(graphicsQuality),
+            org.splitsecond.port.launcher.PortOptions.value(this, "render_scale"));
+        if (values == null || qualityDialog != null || isFinishing() || isDestroyed()) return;
+        org.splitsecond.port.launcher.GameOptions.write(this, GraphicsNotice.SEEN, "1");
+        String language = pages != null ? pages.code() : "en";
+        qualityDialog = new android.app.AlertDialog.Builder(this)
+            .setTitle(GraphicsNotice.title(language))
+            .setMessage(GraphicsNotice.message(language, values.containsKey("render_scale")))
+            .setPositiveButton(GraphicsNotice.accept(language), (dialog, which) -> applyQualityNotice(values))
+            .setNegativeButton(GraphicsNotice.decline(language), null)
+            .create();
+        qualityDialog.setOnDismissListener(dialog -> { if (qualityDialog == dialog) qualityDialog = null; immersive(); });
+        qualityDialog.show();
+    }
+
+    /** The accepted values, each through the pages' own change (OptionActions, as a manual step or
+     *  set is): the game's preference, the port table and the live render scale agree, then the page
+     *  is redrawn. */
+    private void applyQualityNotice(java.util.Map<String, String> values) {
+        qualityDialog = null;
+        OptionActions actions = new OptionActions(this);
+        for (java.util.Map.Entry<String, String> entry : values.entrySet()) {
+            org.splitsecond.port.launcher.PortOptions.Row row = org.splitsecond.port.launcher.PortOptions.row(this,
+                entry.getKey(), pages != null ? pages.gameLanguage() : "english");
+            if (row == null) continue;
+            for (int i = 0; i < row.values.length; ++i)
+                if (row.values[i].equals(entry.getValue())) { actions.moveTo(row, i); break; }
+        }
+        if (pages != null) pages.push();
+    }
+
     private void inputDevicesChanged() {
         if (vibration != null) vibration.refreshController(gamepad.deviceId());
         boolean external = GamepadInput.externalInputAttached();
@@ -813,7 +851,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void offerTouchVisibility() {
         if (controlLayout == DrivingControls.IMMERSIVE) return; /* nothing on the screen to hide */
         if (inputPrompted || !gameReady || !activityResumed || touchEditor || textEditorActive || splitScreen ||
-            nameDialog != null || inputDialog != null) return;
+            nameDialog != null || inputDialog != null || qualityDialog != null) return;
         inputPrompted = true;
         if (preferences.getBoolean("touchInputPromptDisabled", false)) return;
         boolean external = GamepadInput.externalInputAttached();
@@ -872,7 +910,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         int taps = nativeUiState() >> 5;
         if (taps == fieldTaps) return;
         fieldTaps = taps;
-        if (guestTextDialog != null || touchEditor || nameDialog != null || inputDialog != null) return;
+        if (guestTextDialog != null || touchEditor || nameDialog != null || inputDialog != null || qualityDialog != null) return;
         boolean password = (nativeUiState() & 16) != 0;
         cancelInput();
         android.widget.EditText field = new android.widget.EditText(this);
@@ -1427,6 +1465,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (root != null) root.setRendererControls(false, false);
         // Programmatic closure must allow reopen; pending submit survives until resume.
         if (guestTextDialog != null) guestTextDialog.dismiss();
+        if (qualityDialog != null) qualityDialog.dismiss();
         if (drivingControls != null) drivingControls.setSensorActive(false);
         if (fpsOverlay != null) fpsOverlay.stop();
         handler.removeCallbacks(vibrationPoll);
@@ -1504,7 +1543,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (nameDialog != null || inputDialog != null) return super.dispatchTouchEvent(event);
+        if (nameDialog != null || inputDialog != null || qualityDialog != null) return super.dispatchTouchEvent(event);
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             nativeController(0x10000000, 0, 0, 0, 0, 0, 0);
             drivingControls.setPadInUse(false);
@@ -1561,7 +1600,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (nameDialog != null || inputDialog != null) return super.dispatchGenericMotionEvent(event);
+        if (nameDialog != null || inputDialog != null || qualityDialog != null) return super.dispatchGenericMotionEvent(event);
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
             if (touchEditor) return true;
             GamepadInput pad = pad(event.getDeviceId(), false);
@@ -1597,7 +1636,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onBackPressed() { back(); }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        if (nameDialog != null || inputDialog != null) return super.dispatchKeyEvent(event);
+        if (nameDialog != null || inputDialog != null || qualityDialog != null) return super.dispatchKeyEvent(event);
         // TODO(P6) rebind: retained Crashday native action mapping.
         if (event.getAction() == KeyEvent.ACTION_MULTIPLE && event.getCharacters() != null && nativeTextEditorWanted()) {
             // TODO(P6) rebind: retained Crashday native action mapping.

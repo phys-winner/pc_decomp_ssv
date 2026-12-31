@@ -3364,7 +3364,7 @@ static void ring_frame_end(void)
         GLenum result = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
         if (result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED) { finished = 1; break; }
         if (result == GL_WAIT_FAILED) { void_log("[gl] streaming ring fence wait failed %04X", glGetError()); break; }
-        if (waits < 3) void_log("[gl] streaming ring: GPU still on segment %u after %d s", ring_segment, waits + 1);
+        if (waits < 3 || waits % 10 == 9) void_log("[gl] streaming ring: GPU still on segment %u after %d s", ring_segment, waits + 1);
     }
     glDeleteSync(fence);
     ring_fence[ring_segment] = 0;
@@ -5658,6 +5658,10 @@ static void overlay_draw(int window_width, int window_height)
     unit_sampler[upload_unit] = 0;
 }
 
+/* Where a present may stay: 1 the swap, 2 the ring's fence, 3 the new window surface. For the report of a hang. */
+int d3d_gl_stage;
+static inline void present_stage(int stage) { __atomic_store_n(&d3d_gl_stage, stage, __ATOMIC_RELAXED); }
+
 static void gl_present(d3d_device *dev)
 {
     if (!cdr_renderer_is_vulkan()) card_present();
@@ -5674,7 +5678,9 @@ static void gl_present(d3d_device *dev)
         void_perf_frame_end(dev->frame);
         return;
     }
+    present_stage(2);
     ring_frame_end();
+    present_stage(0);
     d3d_palette_present(dev->frame);
     GLenum error = glGetError();
     if (error) {
@@ -5784,7 +5790,9 @@ static void gl_present(d3d_device *dev)
         snprintf(path, sizeof path, "%s/frames/frame_%05u.bmp", void_data_dir(), dev->frame);
         d3d_gl_dump_frame(dev, path);
     }
+    present_stage(3);
     if (window_mode) follow_window();
+    present_stage(0);
     if (window_mode && egl_surface != EGL_NO_SURFACE) {
         EGLint sw = 0, sh = 0;
         eglQuerySurface(egl_display, egl_surface, EGL_WIDTH, &sw);
@@ -5832,7 +5840,9 @@ static void gl_present(d3d_device *dev)
         /* Present hands off after the swap and frame state are committed. */
         struct timespec swap_start, swap_end;
         clock_gettime(CLOCK_MONOTONIC, &swap_start);
+        present_stage(1);
         EGLBoolean presented = eglSwapBuffers(egl_display, egl_surface);
+        present_stage(0);
         clock_gettime(CLOCK_MONOTONIC, &swap_end);
         if (presented && bb && dw > 0 && dh > 0) void_android_frame_presented();
         /* The launcher's renderer failure policy (cdr_renderer_failure.c): a lost context ends the start. */

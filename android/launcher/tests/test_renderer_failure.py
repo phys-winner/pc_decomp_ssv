@@ -441,6 +441,7 @@ def offer_checks(root, folder):
     methods = "\n".join(method(source, name) for name in (
         "private boolean launchWhenReady(", "private boolean rendererFailureOffer(", "private void showRendererFailure(",
         "private void answerRendererFailure("))
+    methods += "\n    /* the notice's question is not this check's subject (test_port_options runs the real one) */\n    private boolean gameOffer() { return false; }"
     methods = methods.replace("android.app.AlertDialog.Builder", "Builder")
     work = folder / "renderer-failure-offer"
     work.mkdir()

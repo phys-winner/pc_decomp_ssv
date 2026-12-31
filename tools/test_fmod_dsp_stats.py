@@ -14,7 +14,9 @@ def main():
     src=(ROOT/'android/host/ss_fmod_output.c').read_text(encoding='utf-8')
     assert src.count('if (music_profile) music_sample(')==1
     assert 'music_profile = stats && !strcmp(stats, "1");' in src and 'getenv("SS_FMOD_DSP_STATS")' in src
-    music=src[src.index('static uint32_t music_object'):src.index('int ss_fmod_produce(void)')]
+    # The always-on counters between the two have their own state (tools/test_engine_ring.py).
+    music=(src[src.index('static uint32_t music_object'):src.index('/* The engine synthesiser')]+
+           src[src.index('static void music_sample('):src.index('int ss_fmod_produce(void)')])
     for level in range(1,6):
         key=crc32(f'frontendmenu/music/music_level_{level}'.encode('ascii')) ^ 0xffffffff
         assert f'0x{key:08x}' in music

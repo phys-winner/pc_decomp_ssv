@@ -140,6 +140,33 @@ static void rest(uint64_t pause, uint32_t ahead)
 }
 
 
+/* One line per 10 s, and only when a fault was counted (or with the frame log): the log of a player who reports a crackle
+ * has to show where it comes from. */
+static void report_faults(uint64_t now, int xruns_now)
+{
+    static uint64_t at, misses_seen, clipped_seen;
+    static int xruns_seen, running;   /* the first line counts the silence before the first block and the first load */
+    static struct ss_fmod_faults seen;
+    if (!at) at = now;
+    if (now - at < 10000000000ull) return;
+    struct ss_fmod_faults f;
+    ss_fmod_faults(&f);
+    uint64_t misses = atomic_load(&callback_lock_misses), clipped = atomic_load(&clipped_samples);
+    int xruns = xruns_now >= xruns_seen ? xruns_now - xruns_seen : xruns_now;   /* a new stream counts from 0 */
+    if (f.blocks != seen.blocks && (sink_profile || xruns || misses != misses_seen || clipped != clipped_seen ||
+        f.short_frames != seen.short_frames || f.engine_starved != seen.engine_starved || f.boundary_attacks != seen.boundary_attacks))
+        void_log("[ss-audio] %s%.0f s: blocks=%llu short_frames=%llu in %llu callbacks, xruns=%d lock_misses=%llu clipped=%llu "
+                 "engine starved %llu of %llu mixes, limited=%llu attacks=%llu, engine waits=%llu gave up=%llu", running ? "" : "(start) ", (now - at) / 1e9,
+            (unsigned long long)(f.blocks - seen.blocks), (unsigned long long)(f.short_frames - seen.short_frames),
+            (unsigned long long)(f.short_callbacks - seen.short_callbacks), xruns, (unsigned long long)(misses - misses_seen),
+            (unsigned long long)(clipped - clipped_seen), (unsigned long long)(f.engine_starved - seen.engine_starved),
+            (unsigned long long)(f.engine_mixes - seen.engine_mixes), (unsigned long long)(f.limited - seen.limited),
+            (unsigned long long)(f.boundary_attacks - seen.boundary_attacks), (unsigned long long)(f.engine_waits - seen.engine_waits),
+            (unsigned long long)(f.engine_gave_up - seen.engine_gave_up));
+    if (f.blocks) running = 1;
+    at = now; seen = f; misses_seen = misses; clipped_seen = clipped; xruns_seen = xruns_now;
+}
+
 static int reopen_stream(void)
 {
     if (ss_audio_output_mode() == 1) {
@@ -160,7 +187,7 @@ static void *worker(void *unused)
     }
     uint64_t epoch = UINT64_MAX, retry_at = 0, delay = 20000000, last_callback = 0, last_count = 0;
     uint64_t null_at = void_monotonic_ns(), sink_report_at = 0;
-    uint64_t lock_wait_ns=0, mix_ns=0, attempts=0, blocks=0, last_block_at=0;
+    uint64_t lock_wait_ns=0, mix_ns=0, attempts=0, blocks=0, last_block_at=0, mix_started=0;
     for (;;) {
         uint64_t now = void_monotonic_ns(), pause = void_audio_pause_state();
         uint64_t count = atomic_load(&callbacks);
@@ -171,6 +198,7 @@ static void *worker(void *unused)
             retry_at = now + delay;
         }
         epoch = pause;
+        if (stream) report_faults(now, AAudioStream_getXRunCount(stream));
         if (sink_profile && stream && now - sink_report_at >= 5000000000ull) {
             sink_report_at = now;
             void_log("[ss-audio] sink callbacks=%llu xruns=%d pcm_profile=%d samples=%llu nonzero=%llu lock_misses=%llu silent_callbacks=%llu lock_wait_ms=%.2f mix_ms=%.2f attempts=%llu blocks=%llu clipped_samples=%llu",
@@ -205,6 +233,7 @@ static void *worker(void *unused)
                 uint64_t inner_wait_at = sink_profile ? void_lock_wait_ns() : 0;
                 struct timespec cpu_begin = {0}, cpu_end = {0};
                 if (sink_profile) clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_begin);
+                mix_started = void_monotonic_ns();
                 produced = ss_fmod_produce();
                 if (sink_profile) clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_end);
                 void_machine_leave();
@@ -223,8 +252,13 @@ static void *worker(void *unused)
                 int16_t discard[SS_AUDIO_BLOCK*6]; mix(discard, SS_AUDIO_BLOCK); null_at = now;
             }
         } else null_at = now;
-        /* Refill promptly, releasing the machine between every block. */
-        if (produced) continue;
+        /* Refill promptly, releasing the machine between every block, but leave the guest threads that feed the mix their
+         * time: the engine ring is refilled every 5 ms. */
+        if (produced) {
+            uint64_t spent = void_monotonic_ns() - mix_started, gap = ss_fmod_mix_gap_ns();
+            if (spent < gap) nanosleep(&(struct timespec){ 0, (long)(gap - spent) }, NULL);
+            continue;
+        }
         rest(pause, ahead);
     }
     return NULL;

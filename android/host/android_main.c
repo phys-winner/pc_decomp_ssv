@@ -292,8 +292,9 @@ int void_android_game_paused(void)
     while ((state & 1u) != want)
         if (__atomic_compare_exchange_n(&game_pause_state, &state, (state & ~UINT64_C(1)) + 2u + want, 0,
                 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            if (want) void_log("[session] game paused");
-            else void_log("[session] game %s", void_audio_pause_state() & 1u ? "runs on in the background for the other players" : "resumed");
+            double at = void_monotonic_ns() / 1e9;
+            if (want) void_log("[session] game paused at %.1f s", at);
+            else void_log("[session] at %.1f s game %s", at, void_audio_pause_state() & 1u ? "runs on in the background for the other players" : "resumed");
             break;
         }
     return (int)want;
@@ -301,6 +302,8 @@ int void_android_game_paused(void)
 
 void void_android_frame_presented(void)
 {
+    extern void ss_hangwatch_shown_frame(void);
+    ss_hangwatch_shown_frame();
     /* Weak references keep ordinary builds free of LLVM profile runtime work.
      * Training alone polls explicit reset/write requests every 30 frames. */
     extern int __llvm_profile_write_file(void) __attribute__((weak));
@@ -438,10 +441,14 @@ void *void_android_window(void)
 }
 
 /* A retained snapshot protects EGL creation even after the UI's bounded wait expires. */
+_Atomic int void_android_window_waits; /* the render thread waits for the activity's next surface (ss_hangwatch.c) */
 void *void_android_window_acquire(uint32_t *serial, int wait)
 {
     pthread_mutex_lock(&window_lock);
+    int waits = wait && !window;
+    if (waits) atomic_fetch_add_explicit(&void_android_window_waits, 1, memory_order_relaxed);
     while (wait && !window) pthread_cond_wait(&window_cond, &window_lock);
+    if (waits) atomic_fetch_sub_explicit(&void_android_window_waits, 1, memory_order_relaxed);
     *serial = window_serial;
     ANativeWindow *result = window;
     if (result) ANativeWindow_acquire(result);
@@ -466,9 +473,14 @@ void void_android_window_ack(uint32_t serial)
 /* Single-player HOME only. The frame loop checks render readiness again
  * after waking. Do not extend sleeps during LAN discovery or a live session. */
 static _Atomic int frame_parked;
-int void_android_background_wait(unsigned sleep_ms)
+_Atomic uint32_t void_android_parks;   /* a game that is well parks every 250 ms while it is paused (ss_hangwatch.c) */
+int void_android_should_park(void)
 {
     extern int void_net_lan_open(void);
+    return (void_audio_pause_state() & 1u) && !void_net_lan_open() && !ss_online_active();
+}
+int void_android_background_wait(unsigned sleep_ms)
+{
     if (sleep_ms && !atomic_load_explicit(&frame_parked, memory_order_relaxed)) return 0;
     pthread_once(&window_ack_once, init_window_ack);
     struct timespec until;
@@ -479,9 +491,12 @@ int void_android_background_wait(unsigned sleep_ms)
     until.tv_nsec += 250000000L;
     if (until.tv_nsec >= 1000000000L) { ++until.tv_sec; until.tv_nsec -= 1000000000L; }
     pthread_mutex_lock(&window_lock);
-    int wait = (void_audio_pause_state() & 1u) && !void_net_lan_open() && !ss_online_active();
+    int wait = void_android_should_park();
     if (wait) {
-        if (!sleep_ms) atomic_store_explicit(&frame_parked, 1, memory_order_relaxed);
+        if (!sleep_ms) {
+            atomic_fetch_add_explicit(&void_android_parks, 1, memory_order_relaxed);
+            atomic_store_explicit(&frame_parked, 1, memory_order_relaxed);
+        }
         pthread_cond_timedwait(&window_ack_cond, &window_lock, &until);
         if (!sleep_ms) atomic_store_explicit(&frame_parked, 0, memory_order_relaxed);
     }
@@ -531,7 +546,7 @@ JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeSurface(JNIE
     (void)type;
     ANativeWindow *next = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
     /* GameActivity owns the flag-gated Surface frame-rate request. */
-    void_log("[gl] nativeSurface next=%p serial=%u", next, window_serial + 1);
+    void_log("[gl] nativeSurface next=%p serial=%u at %.1f s", next, window_serial + 1, void_monotonic_ns() / 1e9);
     pthread_mutex_lock(&window_lock);
     ANativeWindow *old = window;
     window = next;
@@ -550,7 +565,7 @@ JNIEXPORT void JNICALL Java_org_splitsecond_port_GameActivity_nativeSurface(JNIE
     port_fps_rebase();
     if (!surface) release_input();
     if (!surface && old && game_started && !wait_window_ack(serial))
-        void_log("[gl] surface detach acknowledgement timed out serial=%u", serial);
+        void_log("[gl] surface detach acknowledgement timed out serial=%u at %.1f s", serial, void_monotonic_ns() / 1e9);
     if (old) ANativeWindow_release(old);
 }
 
@@ -965,6 +980,8 @@ JNIEXPORT jint JNICALL Java_org_splitsecond_port_GameActivity_nativeStart(JNIEnv
         { "native-kernels", "SS_NATIVE_KERNELS" },
         { "havok-native", "SS_HAVOK_NATIVE" },
         { "sleep-trace", "SS_SLEEP_TRACE" },
+        { "hangwatch", "SS_HANGWATCH" },           /* ss_hangwatch.c: 0 = no report and no wake-up when the picture stops */
+        { "hang-test", "SS_HANG_TEST" },           /* the game thread loses a wake-up at this frame */
         { "rtsync-trace", "SS_RTSYNC_TRACE" },
         { "livery-trace", "SS_LIVERY_TRACE" },
         { "livery-mt", "SS_LIVERY_MT" },

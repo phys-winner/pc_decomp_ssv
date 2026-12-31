@@ -10,6 +10,10 @@ void ss_audio_start(void);
 int ss_audio_output_mode(void); /* 0 stereo fold, 1 surround, 2 legacy stereo */
 int ss_fmod_produce(void);
 int ss_fmod_needs_produce(uint32_t *ahead);
+uint64_t ss_fmod_mix_gap_ns(void); /* least time between the starts of two mixes */
+struct ss_fmod_faults { uint64_t blocks, short_frames, short_callbacks, engine_mixes, engine_starved, limited, boundary_attacks,
+    engine_waits, engine_gave_up; };
+void ss_fmod_faults(struct ss_fmod_faults *since_start);
 void ss_audio_wake(void);
 uint32_t ss_audio_mixer_rate(void);
 uint32_t ss_audio_software_channels(uint32_t requested);

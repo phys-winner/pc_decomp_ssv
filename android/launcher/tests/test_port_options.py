@@ -193,6 +193,124 @@ class OptionCheck extends Context {
         path.write_text(program.replace("/* VISIBILITY */", visible).replace("/* CALLBACK */", callback), encoding="utf-8")
         subprocess.run([java / "javac.exe", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", str(path)], check=True)
         subprocess.run([java / "java.exe", "-ea", "-cp", temp, "OptionCheck"], check=True)
+    offer_checks(root, folder)
+
+def offer_checks(root, folder):
+    """Picking a value the game asks about (PortHooks.optionOffer): saved first, then the question;
+    accept stores every value of the offer like a manual change, decline nothing, and a hook without
+    an offer behaves as before. Runs the launcher's real selectOption and showOffer on the JVM."""
+    activity = (root / "android/src/port/launcher/LauncherActivity.java").read_text(encoding="utf-8")
+    defaults = (root / "android/src/port/launcher/PortHooks.java").read_text(encoding="utf-8")
+    program = """
+import java.util.*;
+class Context {}
+class Spec {
+    static class Option { String key = "graphics_quality", title = "Quality"; boolean rendererSetting; }
+    static Spec get(Context context) { return new Spec(); }
+    Spec.Option option(String key) { Spec.Option found = new Spec.Option(); found.key = key; return found; }
+}
+class State {
+    static int CHOICES = 1;
+    static Map<String, String> saved = new LinkedHashMap<>();
+    static boolean put(Context context, int source, String key, String value) {
+        if (value == null) saved.remove(key); else saved.put(key, value);
+        return true;
+    }
+}
+class Launch { static String choiceKey(Spec.Option option) { return "option." + option.key; } }
+class Texts {
+    static int OPTIONS = 2, RENDERER = 3, CONTINUE = 4, CANCEL = 5, OK = 6, E_SAVE_OPTION = 7;
+    static String t(Context context, int id) { return "text" + id; }
+    static String of(Context context, Object value) { return String.valueOf(value); }
+}
+interface PortHooks {
+    default void applyOption(Context context, String key, String value) throws java.io.IOException { }
+    default String optionProblem(Context context, String key, String value) { return null; }
+    default CharSequence optionWarning(Context context, String key, String value) { return null; }
+    /* OFFER_DEFAULTS */
+    /* OFFER_CLASS */
+}
+class Ui {
+    interface Click { void click(Object dialog, int which); }
+    static class Builder {
+        String title, message, accept, decline;
+        Click positive, negative;
+        Builder setTitle(String value) { title = value; return this; }
+        Builder setMessage(CharSequence value) { message = String.valueOf(value); return this; }
+        Builder setPositiveButton(String value, Click listener) { accept = value; positive = listener; return this; }
+        Builder setNegativeButton(String value, Click listener) { decline = value; negative = listener; return this; }
+    }
+    Builder shown;
+    Builder dialog() { return new Builder(); }
+    void show(Builder builder) { OfferCheck.log.add("show"); shown = builder; }
+}
+class OfferingHooks implements PortHooks {
+    PortHooks.Offer offer;
+    final Map<String, String> applied = new LinkedHashMap<>();
+    public void applyOption(Context context, String key, String value) {
+        applied.put(key, value);
+        OfferCheck.log.add("apply " + key + "=" + value);
+    }
+    public PortHooks.Offer optionOffer(Context context, String key, String value) { return offer; }
+}
+public class OfferCheck extends Context {
+    static final List<String> log = new ArrayList<>();
+    PortHooks hooks = new OfferingHooks();
+    Ui ui = new Ui();
+    int refreshed, scans;
+    void note(int section, String text, boolean error) { throw new AssertionError(section + " " + text); }
+    void rescanFiles() { scans++; log.add("scan"); }
+    void refresh(int... sections) { refreshed++; log.add("refresh"); }
+    boolean isFinishing() { return false; }
+    boolean isDestroyed() { return false; }
+    /* SELECT_OPTION */
+    /* SHOW_OFFER */
+    public static void main(String[] args) {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("graphics_quality", "2");
+        values.put("render_scale", "100");
+        OfferingHooks game = new OfferingHooks();
+        game.offer = new PortHooks.Offer("Very high quality", "Only twice as many pixels.",
+            "Switch", "Keep", values, "notice.graphics_very_high");
+        OfferCheck host = new OfferCheck();
+        host.hooks = game;
+        host.selectOption(new Spec.Option(), "3");
+        assert game.applied.size() == 1 && "3".equals(game.applied.get("graphics_quality")) : game.applied;
+        assert "3".equals(State.saved.get("option.graphics_quality")) : State.saved;
+        assert "1".equals(State.saved.get("notice.graphics_very_high")) : "the seen key is written when shown";
+        int applied = log.indexOf("apply graphics_quality=3");
+        assert applied >= 0 && applied < log.indexOf("show") : log;
+        assert "Switch".equals(host.ui.shown.accept) && "Keep".equals(host.ui.shown.decline) : host.ui.shown.title;
+        host.ui.shown.positive.click(null, 0);
+        assert "2".equals(game.applied.get("graphics_quality")) && "100".equals(game.applied.get("render_scale")) : game.applied;
+        assert "2".equals(State.saved.get("option.graphics_quality")) && "100".equals(State.saved.get("option.render_scale")) : State.saved;
+        assert host.refreshed == 2 && host.scans == 2 : host.refreshed;
+        Map<String, String> saved = new LinkedHashMap<>(State.saved), kept = new LinkedHashMap<>(game.applied);
+        /* Decline and Back: the negative button has no listener, only the dialog closes. */
+        assert host.ui.shown.negative == null;
+        assert saved.equals(State.saved) && kept.equals(game.applied) : "decline stores nothing";
+        OfferCheck plain = new OfferCheck();
+        plain.hooks = new OfferingHooks();
+        plain.selectOption(new Spec.Option(), "3");
+        assert plain.ui.shown == null : "no offer, no question";
+        assert "3".equals(State.saved.get("option.graphics_quality")) && State.saved.size() == 3 : State.saved;
+        assert plain.refreshed == 1 && plain.scans == 1;
+        System.out.println("PASS offer on picking: saved first, accept stores every value, decline nothing, default quiet");
+    }
+}
+"""
+    program = program.replace("/* OFFER_DEFAULTS */", "    "
+        + re.search(r"default Offer optionOffer\(Context context, String key, String value\) \{ return null; \}", defaults).group()
+        + "\n    " + re.search(r"default Offer openOffer\(Context context\) \{ return null; \}", defaults).group())
+    program = program.replace("/* OFFER_CLASS */", method(defaults, "final class Offer"))
+    program = program.replace("/* SELECT_OPTION */", method(activity, "private void selectOption("))
+    program = program.replace("/* SHOW_OFFER */", method(activity, "private void showOffer("))
+    java = Path(os.environ["JAVA_HOME"]) / "bin"
+    with tempfile.TemporaryDirectory(prefix="port-offer-", dir=folder) as temp:
+        path = Path(temp) / "OfferCheck.java"
+        path.write_text(program, encoding="utf-8")
+        subprocess.run([java / "javac.exe", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", str(path)], check=True)
+        subprocess.run([java / "java.exe", "-ea", "-cp", temp, "OfferCheck"], check=True)
 
 
 if __name__ == "__main__":

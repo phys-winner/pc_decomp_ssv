@@ -26,8 +26,12 @@ static _Atomic int running, ready;
 static _Atomic int producing;
 static uint64_t errors;
 static uint32_t producer_block = SS_AUDIO_BLOCK;
+static _Atomic uint64_t mix_gap_ns;
 static _Atomic uint64_t short_frames, short_callbacks;
 static uint64_t produced_blocks;
+static uint64_t engine_mixes, engine_starved, limited_frames, boundary_attacks; /* producer thread only */
+static uint64_t engine_waits, engine_gave_up;
+static uint32_t engine_wait_frames; /* 0: never wait for the engine ring */
 static struct ss_fmod_limiter fold_limiter;
 static float folded[SS_FMOD_LIMIT_FRAMES * 2], gains[SS_FMOD_LIMIT_FRAMES];
 _Static_assert(SS_AUDIO_BLOCK <= SS_FMOD_LIMIT_FRAMES, "limiter must hold a producer block");
@@ -155,6 +159,75 @@ static void music_catalog(void)
     void_log("[music-catalog] catalog=%08x entries=%u present=%02x", catalog, n, present);
 }
 
+/* The engine synthesiser (8A0C40) writes a ring of 3 x 512 frames at 44.1 kHz, which a guest thread refills every 5 ms.
+ * Its reader 86A3C0 (state at engine+3E04) sets byte 92 when the ring ran empty and then gives silence until the ring is
+ * full again: the crackle of a 24 kHz mixer that took 1024 frames (1882 engine frames) at once. */
+static uint32_t engine_reader(unsigned i)
+{
+    uint32_t manager = MEM32(0xd7fbec);
+    uint32_t engine = manager ? music_object(manager + 0x5dc010 + i * 0x4170, 0x4170) : 0;
+    return engine && MEM8(engine + 0x4168) ? music_object(MEM32(engine + 0x3e04), 0x80) : 0;
+}
+
+static void engine_ring_sample(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t reader = engine_reader(i);
+        if (reader) { ++engine_mixes; engine_starved += MEM8(reader + 92) != 0; }
+    }
+}
+
+/* FMOD reads the engine 1024 frames at a time, with the block sizes of init() at most once per mix. The ring counts as empty
+ * (byte 92) as soon as its last part was taken, so a mix must start with all three parts full: +78 counts the empty ones. */
+static int engine_ready(uint32_t reader)
+{
+    return !MEM8(reader + 92) && !MEM32(reader + 0x78);
+}
+
+/* The refill thread is an ordinary game thread and can be late by more than the gap between two mixes. The queue holds 200 or
+ * 600 ms of finished sound, so the mix waits for it while enough is left. If that did not help (nobody refills: a pause, a
+ * load), mix without waiting until the ring was seen ready again. */
+static int engine_wait(uint32_t queued)
+{
+    static int late, gave_up;
+    int ready = 1;
+    if (!engine_wait_frames) return 0;
+    for (unsigned i = 0; ready && i < 4; ++i) {
+        uint32_t reader = engine_reader(i);
+        if (reader) ready = engine_ready(reader);
+    }
+    if (ready) { late = gave_up = 0; return 0; }
+    if (gave_up) return 0;
+    if (queued < engine_wait_frames) { gave_up = 1; ++engine_gave_up; return 0; }
+    if (!late) { late = 1; ++engine_waits; }
+    return 1;
+}
+
+/* The race music takes a new layer only after something muted it (83D6F0: crash or takedown camera, pause, power play), not at
+ * the lap line. One line per change, so that a log shows which of the two happened. */
+static void music_layer_trace(void)
+{
+    static int last[7];
+    uint32_t m = music_object(MEM32(0xd775b0), 0xd0);
+    if (!m) return;
+    int now[7] = { (int)MEM32(m+0xb0), (int)MEM32(m+0x78), (int)MEM32(m+0x9c), (int)MEM32(m+0x98),
+                   MEM8(m+0xa8), MEM8(m+0x28), MEM32(m+0x30) != 0 };
+    if (!memcmp(now, last, sizeof now)) return;
+    memcpy(last, now, sizeof now);
+    void_log("[music-layer] at %.1f s: state=%d lap=%d want=%d playing=%d armed=%d crashcam=%d event=%d elite=%d",
+        void_monotonic_ns() / 1e9, now[0], now[1], now[2], now[3], now[4], now[5], now[6], MEM8(m+0x82));
+}
+
+uint64_t ss_fmod_mix_gap_ns(void) { return atomic_load_explicit(&mix_gap_ns, memory_order_relaxed); }
+
+/* Producer thread. */
+void ss_fmod_faults(struct ss_fmod_faults *f)
+{
+    *f = (struct ss_fmod_faults){ produced_blocks, atomic_load_explicit(&short_frames, memory_order_relaxed),
+        atomic_load_explicit(&short_callbacks, memory_order_relaxed), engine_mixes, engine_starved, limited_frames, boundary_attacks,
+        engine_waits, engine_gave_up };
+}
+
 static void music_sample(const int16_t *src, unsigned samples)
 {
     static uint64_t next, energy, count;
@@ -252,7 +325,7 @@ int ss_fmod_produce(void)
             report_at=now; report_blocks=produced_blocks; report_shorts=shorts; report_underflows=underflows;
         }
     }
-    if (level >= lead_frames) return 0;
+    if (level >= lead_frames || engine_wait((uint32_t)level)) return 0;
     ++produced_blocks;
     atomic_store(&producing, 1);
     uint32_t args[3] = {state, scratch, producer_block};
@@ -264,6 +337,8 @@ int ss_fmod_produce(void)
         if (++errors <= 4) void_log("[ss-audio] FMOD readfrommixer failed");
     }
     int16_t *src = GPTR(scratch);
+    engine_ring_sample();
+    music_layer_trace();
     if (music_profile) music_sample(src, producer_block * channels);
     const char *test = getenv("SS_AUDIO_CHANNEL_TEST");
     if (test && !strcmp(test, "1")) {
@@ -293,6 +368,7 @@ int ss_fmod_produce(void)
             }
         }
         ss_fmod_limiter_block_gains(&fold_limiter, folded, producer_block, mixer_rate, gains);
+        limited_frames += fold_limiter.limited; boundary_attacks += fold_limiter.boundary_attacks;
         if (profile) { limited += fold_limiter.limited; deep += fold_limiter.deep; }
     }
     for (unsigned i = 0; i < producer_block; ++i) {
@@ -381,8 +457,15 @@ static void init(void)
     uint32_t s = ARG(0), rate = ARG(3), count = ARG(4), format = ARG(5);
     if (state || !s || !rate || !format || !count || count > 8) { g_eax = 62; g_esp += 52; return; }
     const char *block = getenv("SS_FMOD_BLOCK");
-    producer_block = block && !strcmp(block, "480") ? SS_AUDIO_BLOCK : 1024;
     ss_audio_mixer_rate();
+    /* One mix may take at most 1024 of the 1536 frames in the game's engine ring (engine_ring_sample), and the guest thread
+     * that refills it sleeps 5 ms: a mix right after another finds the ring empty. Switch "1024": as in 0.3. */
+    int old = block && !strcmp(block, "1024");
+    producer_block = block && !strcmp(block, "480") ? SS_AUDIO_BLOCK : !old && mixer_rate < SS_AUDIO_RATE ? 512 : 1024;
+    /* 5 ms of sleep and the synthesis of two parts, with room for a slow core; a block is 21 ms of sound (480: 10 ms). */
+    unsigned gap_ms = old ? 0 : producer_block == SS_AUDIO_BLOCK ? 8 : 12;
+    atomic_store_explicit(&mix_gap_ns, gap_ms * 1000000ull, memory_order_relaxed);
+    engine_wait_frames = old ? 0 : mixer_rate / 10; /* 100 ms of the queue stay untouched */
     if (!scratch) scratch = void_galloc(producer_block * 8 * 2);
     if (!scratch) { g_eax = 44; g_esp += 52; return; }
     state = s; channels = count; errors = 0;
@@ -391,7 +474,8 @@ static void init(void)
     pthread_mutex_lock(&ss_audio_mutex); written = played = 0; recovery_frames = 0; pthread_mutex_unlock(&ss_audio_mutex);
     atomic_store_explicit(&ready, 1, memory_order_release);
     ss_audio_start();
-    void_log("[ss-audio] FMOD native output: %u Hz PCM16, %u channels, DSP %u x %u", mixer_rate, count, ARG(7), ARG(8));
+    void_log("[ss-audio] FMOD native output: %u Hz PCM16, %u channels, DSP %u x %u, block %u, gap %u ms", mixer_rate, count, ARG(7), ARG(8),
+        producer_block, gap_ms);
     g_eax = 0; g_esp += 52;
 }
 static void start(void) { running = 1; g_eax = 0; g_esp += 8; }

@@ -327,6 +327,7 @@ def tip_checks(root, folder):
     methods = "\n".join(method(source, name) for name in (
         "private boolean launchWhenReady(", "private boolean hyperOsTip(", "private void hyperOsClosed(",
         "private void hyperOsOpen(", "@Override public void onWindowFocusChanged(", "@Override public void onUserInteraction("))
+    methods += "\n    /* the notice's question is not this check's subject (test_port_options runs the real one) */\n    private boolean offerWaits;\n    private boolean gameOffer() { return false; }"
     program = r'''
 import java.util.*;
 class Texts {static final int ABOUT=80;}

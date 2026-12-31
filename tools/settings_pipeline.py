@@ -13,6 +13,8 @@ _ADVICE = 'regenerate with QA deferred to build or review the changed generated 
 _GUARDS = {'0047AE82': 'functions_0026.c', '0047D39B': 'functions_0027.c',
            '0080E3AA': 'functions_0243.c'}
 _HEADING = 'functions_0027.c'
+_SIZES = [100] * 153 + [14, 15, 71] + [100] * 568 + [51]
+SPLITS = frozenset({15314, 15329})  # The two boundaries inside batch 153.
 
 
 def require(ok, where, reason):
@@ -32,7 +34,7 @@ def check_roster(report, units, *, partial=False):
             GAME, 'dispatch or source roster changed')
     expected = {}
     offset = 0
-    for i, size in enumerate([100] * 153 + [14, 15, 71] + [100] * 568 + [51]):
+    for i, size in enumerate(_SIZES):
         expected[f'functions_{i:04d}.c'] = entries[offset:offset + size]
         offset += size
     require(list(expected) == report['sources'] and (partial or len(units) == len(expected)),
@@ -142,18 +144,25 @@ def prepare(path, original, prepared, facts):
         raise qa.QAError(f'{path}: QA {exc}; {_ADVICE}') from exc
 
 
+# build_android.native_kernels puts a host function before an owner: the lifted body stays, as <name>_lifted.
+_KERNEL = re.compile(rb'^static void sub_([0-9A-F]{8})_lifted\(void\);\n'
+                     rb'void sub_\1\(void\) \{ \w+\(sub_\1_lifted\); \}\n'
+                     rb'static void sub_\1_lifted\(void\) \{[ \t]*\r?$', re.M)
+
+
 def _protected(data, plan):
-    """Complete live QA owner groups, wrappers and declarations, in source order."""
+    """Complete live QA owner groups, wrappers and declarations, in source order. The head of a body behind a native
+    kernel counts as the plain one; everything after it is compared as it is."""
     where = plan.raw.destination
     code, _, _ = qa._mask(data, where)
     progress = set(plan.raw.progress)
     wanted = {r.site.owner for r in plan.raw.reads} | progress
     groups = []
-    for head in qa._HEAD.finditer(code):
+    for head in sorted([*qa._HEAD.finditer(code), *_KERNEL.finditer(code)], key=lambda m: m.start()):
         owner = head[1].decode()
         if owner not in wanted:
             continue
-        start = head.start()
+        start, prefix = head.start(), b''
         end = code.find(b'\n}', head.end())
         require(end >= 0 and code.count(b'{', 0, start) == code.count(b'}', 0, start),
                 where, 'missing or nested output owner')
@@ -165,7 +174,8 @@ def _protected(data, plan):
             require(code.startswith(body, end + 2), where, 'progress body')
             end = code.find(b'\n}', end + 2)
             require(end >= 0, where, 'truncated progress body')
-        groups.append((owner, data[start:end + 2]))
+        body = code.rindex(b'{', head.start(), head.end())
+        groups.append((owner, prefix + f'void sub_{owner}(void) '.encode() + data[body:end + 2]))
     require([o for o, _ in groups] == sorted(wanted), where, 'output owner roster')
     return groups
 

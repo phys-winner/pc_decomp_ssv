@@ -87,7 +87,7 @@ class Caller(unittest.TestCase):
                               common=[], game_flags=[], base_digest=b'test', lifted_inputs=lambda *_: b'key',
                               out=root/'out/test.so', CLANG='unused', whole_program_lock=threading.Lock(),
                               subprocess=SimpleNamespace(run=self.record), included_files=lambda *_: [],
-                              native_kernels=lambda text, native: text, check_native_applied=lambda _: None,
+                              native_kernels=lambda text, native: text, release_stores=lambda text, native: text, check_native_applied=lambda _: None,
                               whole_program=lambda: SimpleNamespace(x87_texts={}, call_facts={}),
                               image_hash=self.report['image_sha256'])
         statements([n for n in BUILD.body if (
